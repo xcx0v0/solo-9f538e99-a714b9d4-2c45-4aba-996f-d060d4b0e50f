@@ -134,6 +134,37 @@
     <p class="hint" id="submitHint"></p>
   </section>
 
+  <!-- 混合（双适配器叠加）请求 -->
+  <section class="panel" style="border-color:var(--purple);">
+    <h2 style="color:var(--purple)">混合试算：两个 LoRA 适配器叠加</h2>
+    <p class="hint" style="margin-top:0">
+      基座输出只算一次；两组增量按各自原有缩放算出后，分别乘
+      <code>t</code> 与 <code>1-t</code> 加到基座输出上。
+      混合请求与普通请求共用权重缓存、加载批次、内存与线程上限；
+      等待第二段权重时不额外占用推理线程。
+    </p>
+    <div class="inline">
+      <div style="flex:0 0 180px">
+        <label>第一个适配器（占比 t）</label>
+        <select id="mixAdapterA"></select>
+      </div>
+      <div style="flex:0 0 130px">
+        <label>占比 t（0 &lt; t &lt; 1）</label>
+        <input id="mixT" type="number" min="0" max="1" step="0.1" placeholder="例如 0.3">
+      </div>
+      <div style="flex:0 0 180px">
+        <label>第二个适配器（占比 1-t）</label>
+        <select id="mixAdapterB"></select>
+      </div>
+      <div style="flex:2">
+        <label>输入向量（与上方独立，留空为全零）</label>
+        <input id="mixVector" placeholder="例如：1, 0.5, -2, 3.1">
+      </div>
+      <button class="btn" id="mixSubmitBtn">提交混合试算</button>
+    </div>
+    <p class="hint" id="mixHint"></p>
+  </section>
+
   <!-- 请求列表 -->
   <section class="panel">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
@@ -192,14 +223,22 @@ async function render() {
   document.getElementById("loadDelay").placeholder = s.config.load_delay + " 秒";
   document.getElementById("inferDelay").placeholder = s.config.infer_delay + " 秒";
 
-  // 适配器卡片 + 下拉框
+  // 适配器卡片 + 下拉框（普通请求 + 混合请求各两个）
   const wrap = document.getElementById("adapters");
   const sel = document.getElementById("selAdapter");
+  const mixA = document.getElementById("mixAdapterA");
+  const mixB = document.getElementById("mixAdapterB");
   const currentSel = sel.value;
+  const currentA = mixA.value, currentB = mixB.value;
   wrap.innerHTML = "";
   sel.innerHTML = "";
+  mixA.innerHTML = "";
+  mixB.innerHTML = "";
   for (const a of s.adapters) {
-    sel.insertAdjacentHTML("beforeend", `<option value="${a.id}">${a.id}（rank=${a.rank}，${fmtBytes(a.nbytes)}）</option>`);
+    const opt = `<option value="${a.id}">${a.id}（rank=${a.rank}，${fmtBytes(a.nbytes)}）</option>`;
+    sel.insertAdjacentHTML("beforeend", opt);
+    mixA.insertAdjacentHTML("beforeend", opt);
+    mixB.insertAdjacentHTML("beforeend", opt);
     const card = document.createElement("div");
     card.className = "adapter";
     card.innerHTML = `
@@ -218,6 +257,10 @@ async function render() {
     wrap.appendChild(card);
   }
   if (currentSel) sel.value = currentSel;
+  if (currentA) mixA.value = currentA;
+  if (currentB) mixB.value = currentB;
+  // 默认让两个混合下拉框选不同适配器
+  if (!currentA && s.adapters.length > 1) mixB.value = s.adapters[1].id;
   wrap.querySelectorAll("button[data-adapter]").forEach(btn => {
     btn.onclick = async () => {
       await post("/api/simulate/fail-next", {adapter_id: btn.dataset.adapter, value: btn.dataset.fail === "1"});
@@ -242,9 +285,12 @@ async function render() {
       const timing = `等待 ${r.wait_ms !== null ? r.wait_ms + " ms" : "—"}<br>推理 ${r.infer_ms !== null ? r.infer_ms + " ms" : "—"}`;
       const events = `<ul class="timeline">${r.events.map(e =>
         `<li>${new Date(e.at*1000).toLocaleTimeString()} · ${e.message}</li>`).join("")}</ul>`;
+      const label = r.is_mixed
+        ? `${r.adapter_label} <span class="pill" style="background:#2d2345;color:var(--purple)">混合</span>`
+        : r.adapter_id;
       return `<tr>
         <td>${r.id}${r.loaded_for ? ' <span class="pill loading">触发加载</span>' : ""}</td>
-        <td>${r.adapter_id}</td>
+        <td>${label}</td>
         <td><span class="pill ${r.status}">${STATUS_CN[r.status] || r.status}</span></td>
         <td>${r.detail}</td>
         <td>${result}</td>
@@ -287,6 +333,31 @@ document.getElementById("applyDelay").onclick = async () => {
 };
 document.getElementById("clearBtn").onclick = async () => {
   await api("/api/requests", {method: "DELETE"});
+  render();
+};
+document.getElementById("mixSubmitBtn").onclick = async () => {
+  const adapter_id = document.getElementById("mixAdapterA").value;
+  const adapter_b_id = document.getElementById("mixAdapterB").value;
+  const mix_t = document.getElementById("mixT").value;
+  const vector = document.getElementById("mixVector").value;
+  const hint = document.getElementById("mixHint");
+  if (adapter_id === adapter_b_id) {
+    hint.innerHTML = `<span class="err">请选择两个不同的适配器</span>`;
+    return;
+  }
+  const t = Number(mix_t);
+  if (!(t > 0 && t < 1)) {
+    hint.innerHTML = `<span class="err">占比 t 必须是 0 到 1 之间的数字（不含端点）</span>`;
+    return;
+  }
+  try {
+    const r = await post("/api/requests", {
+      adapter_id, adapter_b_id, mix_t: t, vector,
+    });
+    hint.textContent = `已提交混合请求 #${r.id}：${r.detail}`;
+  } catch (e) {
+    hint.innerHTML = `<span class="err">${e.message}</span>`;
+  }
   render();
 };
 render();

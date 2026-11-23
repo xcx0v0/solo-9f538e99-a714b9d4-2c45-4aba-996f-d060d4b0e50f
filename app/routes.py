@@ -25,10 +25,24 @@ def get_state():
 def submit_request():
     payload = request.get_json(silent=True) or {}
     adapter_id = payload.get("adapter_id")
+    adapter_b_id = payload.get("adapter_b_id")
     scheduler = _scheduler()
 
     if not adapter_id or adapter_id not in scheduler.adapters:
         return jsonify({"error": f"未知适配器: {adapter_id!r}"}), 400
+    if adapter_b_id is not None:
+        if not adapter_b_id or adapter_b_id not in scheduler.adapters:
+            return jsonify({"error": f"未知适配器: {adapter_b_id!r}"}), 400
+        if adapter_b_id == adapter_id:
+            return jsonify({"error": "混合推理必须选择两个不同的适配器"}), 400
+        try:
+            mix_t = float(payload.get("mix_t", ""))
+        except (TypeError, ValueError):
+            return jsonify({"error": "占比 t 必须是数字且满足 0 < t < 1"}), 400
+        if not (0.0 < mix_t < 1.0):
+            return jsonify({"error": "占比 t 必须满足 0 < t < 1"}), 400
+    else:
+        mix_t = None
 
     # 输入向量：支持 JSON 数组 / 逗号分隔字符串 / 单个数字（自动补零）
     raw = payload.get("vector", payload.get("x", []))
@@ -50,8 +64,15 @@ def submit_request():
     x = np.zeros(dim, dtype=np.float64)
     x[: len(values)] = np.asarray(values, dtype=np.float64)
 
-    record = scheduler.submit(adapter_id, x)
-    return jsonify({"id": record.id, "status": record.status, "detail": record.detail}), 202
+    record = scheduler.submit(
+        adapter_id, x, adapter_b_id=adapter_b_id, mix_t=mix_t
+    )
+    return jsonify({
+        "id": record.id,
+        "status": record.status,
+        "detail": record.detail,
+        "is_mixed": record.is_mixed,
+    }), 202
 
 
 @bp.post("/api/simulate/fail-next")

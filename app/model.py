@@ -59,11 +59,19 @@ class LinearLoRAModel:
         b = rng_b.normal(0.0, 0.05, size=(self.dim_out, rank)).astype(_DTYPE)
         return {"A": a, "B": b}
 
+    def base_output(self, x: np.ndarray) -> np.ndarray:
+        """只算基座输出 W0·x（混合推理时整笔请求只算一次）。"""
+        return self.W0 @ x
+
+    def adapter_delta(self, x: np.ndarray, adapter: dict,
+                      rank: int, alpha: float) -> np.ndarray:
+        """只算单个适配器的增量 (alpha/r)·B·(A·x)，不含基座。"""
+        scaling = alpha / rank
+        return scaling * (adapter["B"] @ (adapter["A"] @ x))
+
     def forward(self, x: np.ndarray, adapter: dict | None, rank: int, alpha: float) -> np.ndarray:
         """线性前向；adapter 为 None 时只走基座。"""
-        base = self.W0 @ x
+        base = self.base_output(x)
         if adapter is None:
             return base
-        scaling = alpha / rank
-        delta = scaling * (adapter["B"] @ (adapter["A"] @ x))
-        return base + delta
+        return base + self.adapter_delta(x, adapter, rank, alpha)
